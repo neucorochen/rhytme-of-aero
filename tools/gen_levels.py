@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Генератор уровней для ритм-игры.
+Запуск:  python3 tools/gen_levels.py   (из папки сайта)
+Читает песни из SONGS ниже, анализирует аудио (librosa) и пишет levels.js.
+Типы нот: 0,1,2 = клавиши (A,S,D); 3 = колёсико вверх; 4 = колёсико вниз.
+"""
+import json, os, sys
+import numpy as np, librosa
+from scipy.signal import find_peaks
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SONGS = [
+    dict(id="springy-bass-groove", title="Springy Bass Groove", artist="chilledlistening994",
+         file="audio/springy-bass-groove.mp3", cover="covers/springy-bass-groove.jpg", color="#35e0c2"),
+    dict(id="arcade-rush", title="Arcade Rush", artist="chilledlistening994",
+         file="audio/arcade-rush.mp3", cover="covers/arcade-rush.jpg", color="#ff5fa2"),
+]
+# q_key/q_wheel: чем выше, тем меньше нот; gap_*: минимальный интервал в долях бита
+DIFFS = {
+    "easy":   dict(label="Лёгкий",   q_key=0.80, gap_key=1.90, q_wheel=0.90, gap_wheel=3.5, wheel_overlap=False, stars=1),
+    "normal": dict(label="Обычный",  q_key=0.55, gap_key=0.95, q_wheel=0.75, gap_wheel=2.0, wheel_overlap=False, stars=2),
+    "hard":   dict(label="Сложный",  q_key=0.35, gap_key=0.48, q_wheel=0.60, gap_wheel=1.0, wheel_overlap=True,  stars=3),
+}
+SR, HOP, NFFT = 22050, 256, 1024
+
+def band_flux(S, freqs, lo, hi):
+    m = (freqs >= lo) & (freqs < hi)
+    L = np.log1p(30 * S[m])
+    d = np.maximum(0, np.diff(L, axis=1, prepend=L[:, :1]))
+    return d.sum(axis=0)
+
+def norm(x):
+    return x / (np.percentile(x, 97) + 1e-9)
+
+def local_quantile_mask(vals, times, q, win=3.2):
+    """True если значение >= q-квантиля в окне ±win секунд."""
+    keep = np.zeros(len(vals), bool)
+    for i, t in enumerate(times):
+        m = np.abs(times - t) <= win
+        keep[i] = vals[i] >= np.quantile(vals[m], q)
+    return keep
+
+def enforce_gap(idx, times, pri, gap):
+    """Жадно оставляет самые приоритетные, соблюдая минимальный интервал."""
+    chosen = []
+    for i in sorted(idx, key=lambda k: -pri[k]):
+        if all(abs(times[i] - times[j]) >= gap for j in chosen):
+            chosen.append(i)
+    return sorted(chosen)
+
+def analyze(song):
+    y, _ = librosa.load(os.path.join(ROOT, song["file"]), sr=SR, mono=True)
+    dur = len(y) / SR
+    S = np.abs(librosa.stft(y, n_fft=NFFT, hop_length=HOP))
+    freqs = librosa.fft_frequencies(sr=SR, n_fft=NFFT)
+    ft = librosa.frames_to_time(np.arange(S.shape[1]), sr=SR, hop_length=HOP)
+    low, mid, high = (norm(band_flux(S, freqs, a, b)) for a, b in ((30, 220), (220, 2200), (2200, 9000)))
+    comb = 1.0 * low + 0.9 * mid + 0.7 * high
+    comb = np.convolve(comb, np.hanning(3) / np.hanning(3).sum(), mode="same")
+    # темп и биты
+    oenv = librosa.onset.onset_strength(y=y, sr=SR, hop_length=512)
+    tempo, bf = librosa.beat.beat_track(onset_envelope=oenv, sr=SR, hop_length=512, start_bpm=120, tightness=100)
+    beats = librosa.frames_to_time(bf, sr=SR, hop_length=512)
+    bpm = float(np.atleast_1d(tempo)[0])
+    beat_len = 60.0 / bpm
+    # огибающая громкости 10 Гц для визуалов
+    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=SR // 10)[0]
+    env = np.clip(rms / (np.percentile(rms, 97) + 1e-9), 0, 1.2)
+    # яркость (центроид) для направления колёсика
+    cent = librosa.feature.spectral_centroid(S=S[(freqs >= 300) & (freqs < 6000)], freq=freqs[(freqs >= 300) & (freqs < 6000)])[0]
+    # пики
+    min_dist = int(0.075 / (HOP / SR))
+    pk, _ = find_peaks(comb, distance=min_dist, height=0.18, prominence=0.10)
+    times = ft[pk] - 0.008   # лёгкая поправка на задержку пика flux
+    times = np.clip(times, 0, dur)
+    # вес по положению в такте (оценка сильной доли)
+    bi = np.searchsorted(beats, times)
+    frac = np.zeros(len(times))
+    for k, t in enumerate(times):
+        i = int(np.clip(np.searchsorted(beats, t) - 1, 0, len(beats) - 2))
+        frac[k] = (i, (t - beats[i]) / max(beats[i + 1] - beats[i], 1e-3))[1]
+    near_beat = np.minimum(frac, 1 - frac) * beat_len           # секунд до ближайшей доли
+    phase_w = np.where(near_beat < 0.03, 1.0, 0.55)
+    # какая доля такта сильнее всего (по низким)
+    bass_at_beat = np.array([low[min(np.searchsorted(ft, b), len(ft) - 1)] for b in beats])
+    bar_phase = int(np.argmax([bass_at_beat[p::4].mean() for p in range(4)]))
+    return dict(y=y, dur=dur, ft=ft, low=low, mid=mid, high=high, comb=comb, pk=pk, times=times,
+                beats=beats, bpm=bpm, beat_len=beat_len, env=env, cent=cent, phase_w=phase_w, bar_phase=bar_phase)
+
+def band_at(a, arr, t, w=0.04):
+    i0, i1 = np.searchsorted(a["ft"], [t - w, t + w])
+    return arr[i0:max(i1, i0 + 1)].max()
+
+def make_chart(a, cfg):
+    times, pk = a["times"], a["pk"]
+    strength = a["comb"][pk]
+    pri = strength * (0.55 + 0.45 * a["phase_w"])
+    # --- колёсико (выбираем первым) ---
+    melodic = (a["mid"][pk] + a["high"][pk]) * (1.0 - 0.5 * np.clip(a["low"][pk], 0, 1))
+    wpri = melodic * (0.6 + 0.4 * a["phase_w"])
+    wok = local_quantile_mask(wpri, times, cfg["q_wheel"], win=4.0) & (strength > 0.3)
+    w_idx = enforce_gap(list(np.where(wok)[0]), times, wpri, cfg["gap_wheel"] * a["beat_len"])
+    wheel_times = times[w_idx]
+    # --- клавиши ---
+    ok = local_quantile_mask(pri, times, cfg["q_key"]) & (strength > 0.25)
+    cand = list(np.where(ok)[0])
+    if not cfg["wheel_overlap"] and len(wheel_times):
+        cand = [i for i in cand if np.abs(wheel_times - times[i]).min() > 0.10]
+    key_idx = enforce_gap(cand, times, pri, cfg["gap_key"] * a["beat_len"])
+    notes, last = [], []
+    for i in key_idx:
+        t = times[i]
+        v = np.array([band_at(a, a["low"], t), band_at(a, a["mid"], t), band_at(a, a["high"], t)])
+        v = v * np.array([1.0, 1.05, 1.1])
+        order = list(np.argsort(-v))
+        lane = order[0]
+        if len(last) >= 2 and last[-1] == last[-2] == lane:
+            lane = order[1]
+        last.append(int(lane))
+        notes.append([int(round(t * 1000)), int(lane)])
+    # направление колёсика по изменению яркости звука
+    prev_c, prev_dir, run = None, 3, 0
+    for i in w_idx:
+        c = a["cent"][min(pk[i], len(a["cent"]) - 1)]
+        if prev_c is None:
+            d = 3
+        elif c > prev_c * 1.04:
+            d = 3
+        elif c < prev_c * 0.96:
+            d = 4
+        else:
+            d = 7 - prev_dir
+        run = run + 1 if d == prev_dir else 1
+        if run > 3:
+            d = 7 - d; run = 1
+        prev_c, prev_dir = c, d
+        notes.append([int(round(times[i] * 1000)), d])
+    notes.sort()
+    return notes
+
+def main():
+    out = []
+    for s in SONGS:
+        print("анализ:", s["title"], file=sys.stderr)
+        a = analyze(s)
+        charts = {}
+        for k, cfg in DIFFS.items():
+            charts[k] = make_chart(a, cfg)
+            nk = sum(1 for _, t in charts[k] if t < 3); nw = len(charts[k]) - nk
+            print(f"  {k:7s} keys={nk:4d} wheel={nw:3d}  ({len(charts[k])/a['dur']:.2f} нот/с)", file=sys.stderr)
+        out.append(dict(id=s["id"], title=s["title"], artist=s["artist"], file=s["file"], cover=s["cover"],
+                        color=s["color"], bpm=round(a["bpm"], 1), duration=round(a["dur"], 2),
+                        beats=[int(round(b * 1000)) for b in a["beats"]],
+                        env=[int(round(float(v) * 100)) for v in a["env"]],
+                        charts=charts))
+    meta = {k: dict(label=v["label"], stars=v["stars"]) for k, v in DIFFS.items()}
+    with open(os.path.join(ROOT, "levels.js"), "w", encoding="utf-8") as f:
+        f.write("// Сгенерировано tools/gen_levels.py — не правьте вручную, лучше перегенерируйте.\n")
+        f.write("window.DIFFS = " + json.dumps(meta, ensure_ascii=False) + ";\n")
+        f.write("window.SONGS = " + json.dumps(out, ensure_ascii=False, separators=(",", ":")) + ";\n")
+    print("levels.js записан", file=sys.stderr)
+
+if __name__ == "__main__":
+    main()
