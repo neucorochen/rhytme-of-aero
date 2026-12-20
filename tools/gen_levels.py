@@ -16,6 +16,18 @@ SONGS = [
          file="audio/arcade-rush.mp3", cover="covers/arcade-rush.jpg", color="#ff5fa2"),
     dict(id="games", title="Games", artist="2000s Pharrell Pop Type Beat",
          file="audio/games.mp3", cover="covers/games.jpg", color="#ffb347"),
+    dict(id="biggest-loser", title="Biggest Loser", artist="Alt Rock / Indie Type Beat",
+         file="audio/biggest-loser.mp3", cover="covers/biggest-loser.jpg", color="#7aa2ff"),
+    dict(id="wassup", title="Wassup", artist="Fakemink / Earfzilla Type Beat",
+         file="audio/wassup.mp3", cover="covers/wassup.jpg", color="#ff6a4d"),
+    dict(id="sixxxxxx", title="Sixxxxxx", artist="Twentythree / 2013 Club Swag Type Beat",
+         file="audio/sixxxxxx.mp3", cover="covers/sixxxxxx.jpg", color="#c26bff"),
+    dict(id="fraud", title="Fraud", artist="Losercore x Indie Rock Type Beat",
+         file="audio/fraud.mp3", cover="covers/fraud.jpg", color="#7dff9b"),
+    dict(id="static", title="Static", artist="For Profit Swag / 2000s Type Beat",
+         file="audio/static.mp3", cover="covers/static.jpg", color="#ffd24d"),
+    dict(id="wonder", title="Wonder", artist="Tame Impala / Psychedelic Pop Type Beat",
+         file="audio/wonder.mp3", cover="covers/wonder.jpg", color="#ff7ad9"),
 ]
 # q_key/q_wheel: чем выше, тем меньше нот; gap_*: минимальный интервал в долях бита
 DIFFS = {

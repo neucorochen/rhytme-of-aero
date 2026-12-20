@@ -332,11 +332,15 @@ const bestKey = () => 'sb_best_' + curSong().id + '_' + selDiff;
 
 function renderMenu(){
   const box = $('rows'); box.innerHTML = '';
-  const mid = (ROWS.length - 1) / 2;
-  ROWS.forEach((r, idx) => {
+  // окно из 5 строк вокруг выбранной (список закольцован)
+  const n = ROWS.length;
+  const idxs = n > 5 ? [-2, -1, 0, 1, 2].map(o => (selRow + o + n) % n) : ROWS.map((_, i) => i);
+  const mid = (idxs.length - 1) / 2;
+  idxs.forEach((idx, pos) => {
+    const r = ROWS[idx];
     const d = document.createElement('div');
     d.className = 'row' + (idx === selRow ? ' sel' : '');
-    const k = mid ? (idx - mid) / mid : 0;
+    const k = mid ? (pos - mid) / mid : 0;
     d.style.marginLeft = (3 + (1 - k * k) * 7) + 'vw';
     let ico, title, meta;
     if (r.type === 'song'){
