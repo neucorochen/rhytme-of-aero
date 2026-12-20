@@ -14,6 +14,8 @@ SONGS = [
          file="audio/springy-bass-groove.mp3", cover="covers/springy-bass-groove.jpg", color="#35e0c2"),
     dict(id="arcade-rush", title="Arcade Rush", artist="chilledlistening994",
          file="audio/arcade-rush.mp3", cover="covers/arcade-rush.jpg", color="#ff5fa2"),
+    dict(id="games", title="Games", artist="2000s Pharrell Pop Type Beat",
+         file="audio/games.mp3", cover="covers/games.jpg", color="#ffb347"),
 ]
 # q_key/q_wheel: чем выше, тем меньше нот; gap_*: минимальный интервал в долях бита
 DIFFS = {
