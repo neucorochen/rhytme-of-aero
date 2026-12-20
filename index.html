@@ -69,6 +69,11 @@
   .bubble::after{content:"";position:absolute;left:50px;bottom:-24px;border-left:14px solid transparent;border-right:14px solid transparent;border-top:25px solid #fff}
   .bubble #bTitle{font-weight:900;font-size:clamp(18px,3vh,28px);line-height:1.1}
   .bubble #bMeta{display:block;margin-top:4px;color:var(--dim);font-weight:700;font-size:clamp(12px,1.9vh,16px)}
+  .eq{position:absolute;right:18px;top:14px;display:none;align-items:flex-end;gap:3px;height:22px}
+  .eq.on{display:flex}
+  .eq i{width:5px;background:var(--red);border-radius:2px;animation:eq 0.9s ease-in-out infinite}
+  .eq i:nth-child(2){animation-delay:-.3s;background:var(--ink)}.eq i:nth-child(3){animation-delay:-.6s}.eq i:nth-child(4){animation-delay:-.15s;background:var(--ink)}
+  @keyframes eq{0%,100%{height:5px}50%{height:22px}}
   #songPane{display:flex;flex-direction:column;gap:10px;margin-top:10px;width:88%}
   .chip{position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 22px;background:#fff;color:var(--ink);
     border:4px solid var(--ink);transform:skewX(-9deg);font-weight:800;font-size:clamp(14px,2.3vh,20px);cursor:pointer;transition:.12s;box-shadow:0 4px 0 #0003}
@@ -166,7 +171,7 @@
   </div>
 
   <div class="menu-right">
-    <div class="bubble"><div id="bTitle"></div><small id="bMeta"></small></div>
+    <div class="bubble"><span class="eq" id="eq"><i></i><i></i><i></i><i></i></span><div id="bTitle"></div><small id="bMeta"></small></div>
     <div id="songPane">
       <div id="chips" style="display:flex;flex-direction:column;gap:10px"></div>
       <button class="go heavy" id="play"><span>ИГРАТЬ ▶</span></button>
@@ -188,6 +193,7 @@
     <div class="how">
       <div><b>Клавиши.</b> Три дорожки слева — нажимайте <span id="keysHint"></span> в момент, когда нота доходит до линии.</div>
       <div><b>Колёсико.</b> Правая дорожка со стрелками: нота ▲ — прокрутите колёсико <b>вверх</b>, нота ▼ — <b>вниз</b>. На тачпаде — прокрутка двумя пальцами.</div>
+      <div><b>Длинные ноты.</b> Нота с хвостом: нажмите в момент головы и <b>держите клавишу</b> до конца хвоста. На дорожке колёсика длинная нота со стрелками означает: <b>продолжайте крутить</b> колёсико в ту же сторону. Отпустили раньше — хвост засчитывается как промах.</div>
       <div><b>Прочее.</b> <kbd>Esc</kbd> — пауза. Клавиши читаются по положению, русская раскладка тоже подходит.</div>
     </div>
     <div class="row2"><button class="btn main" data-close>Понятно</button></div>
@@ -208,6 +214,14 @@
       <label><span>Скорость нот: <output id="outSpeed"></output></span><input type="range" id="setSpeed" min="300" max="1000" step="10"></label>
       <label><span>Задержка (калибровка): <output id="outOffset"></output></span><input type="range" id="setOffset" min="-150" max="150" step="5"></label>
       <label><span>Громкость: <output id="outVol"></output></span><input type="range" id="setVol" min="0" max="100" step="1"></label>
+      <label>Качество графики
+        <select id="setGfx">
+          <option value="auto">Авто (подстраивается под ваш ПК)</option>
+          <option value="high">Максимум</option>
+          <option value="low">Эконом (для слабых ПК)</option>
+        </select>
+      </label>
+      <label style="flex-direction:row;align-items:center;gap:10px"><input type="checkbox" id="setPrev" style="width:auto"> Прослушка песен в меню</label>
     </div>
     <p class="hint">Кажется, что нажимаете «поздно» — увеличьте задержку; «рано» — уменьшите. После уровня игра покажет вашу среднюю ошибку.</p>
     <div class="row2"><button class="btn main" data-close>Готово</button></div>
@@ -263,7 +277,7 @@ const KEYSETS = {
   zxc:    { codes:['KeyZ','KeyX','KeyC'],            labels:['Z','X','C'] },
   arrows: { codes:['ArrowLeft','ArrowDown','ArrowRight'], labels:['←','↓','→'] },
 };
-const settings = Object.assign({ keys:'asd', speed:620, offset:0, vol:80, song:0, diff:'normal' }, load('sb_settings', {}));
+const settings = Object.assign({ keys:'asd', speed:620, offset:0, vol:80, song:0, diff:'normal', preview:true, gfx:'auto' }, load('sb_settings', {}));
 function load(k, d){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch(e){ return d; } }
 function save(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch(e){} }
 
@@ -314,9 +328,46 @@ async function getBuffer(song, fileBlob){
     data = await r.arrayBuffer();
   }
   const buf = await new Promise((res, rej) => ac.decodeAudioData(data, res, rej));
-  buffers.set(song.id, buf);
+  // декодированная песня занимает десятки МБ — храним только текущую
+  buffers.clear(); buffers.set(song.id, buf);
   return buf;
 }
+
+/* ---------- Прослушка в меню (лучшие моменты песен) ---------- */
+const prev = { audio:null, id:null, timer:0, blocked:false };
+const previewVol = () => Math.min(1, settings.vol / 100) * 0.85;
+function eqOn(on){ $('eq').classList.toggle('on', !!on); }
+function fade(a, to, ms, done){
+  const from = a.volume, st = performance.now();
+  (function step(){
+    const k = Math.min(1, (performance.now() - st) / ms);
+    try { a.volume = Math.max(0, Math.min(1, from + (to - from) * k)); } catch(e){}
+    if (k < 1) setTimeout(step, 30); else if (done) done();
+  })();
+}
+function stopPreview(fast){
+  clearTimeout(prev.timer);
+  const a = prev.audio; prev.audio = null; prev.id = null; eqOn(false);
+  if (a) fade(a, 0, fast ? 120 : 300, () => { a.pause(); a.removeAttribute('src'); a.load(); });
+}
+function playPreview(song){
+  if (!settings.preview || !song || !song.preview){ stopPreview(true); return; }
+  if (prev.id === song.id && prev.audio) return;
+  stopPreview(true); prev.id = song.id;
+  prev.timer = setTimeout(() => {
+    const a = new Audio(song.preview); a.loop = true; a.volume = 0; a.preload = 'auto';
+    prev.audio = a;
+    a.play().then(() => { if (prev.audio === a){ eqOn(true); fade(a, previewVol(), 500); } else a.pause(); })
+            .catch(() => { prev.blocked = true; prev.audio = null; prev.id = null; });   // автоплей заблокирован — ждём первого клика
+  }, 280);
+}
+function previewCurrent(){
+  if (state !== 'menu') return;
+  const r = ROWS[selRow];
+  if (r.type === 'song') playPreview(SONGS[r.i]); else stopPreview();
+}
+['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, () => { if (prev.blocked){ prev.blocked = false; previewCurrent(); } }, true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopPreview(true); else previewCurrent(); });
 
 /* ---------- Меню ---------- */
 const ROWS = [...SONGS.map((s, i) => ({ type:'song', i })), { type:'help' }, { type:'settings' }];
@@ -329,6 +380,7 @@ const covers = {};
 SONGS.forEach(s => { const im = new Image(); im.src = s.cover; covers[s.id] = im; });
 const curSong = () => ROWS[selRow].type === 'song' ? SONGS[ROWS[selRow].i] : (SONGS[settings.song] || SONGS[0]);
 const bestKey = () => 'sb_best_' + curSong().id + '_' + selDiff;
+const countHolds = ch => ch.filter(n => n[2]).length;
 
 function renderMenu(){
   const box = $('rows'); box.innerHTML = '';
@@ -346,8 +398,8 @@ function renderMenu(){
     if (r.type === 'song'){
       const s = SONGS[r.i];
       ico = '<img alt="" src="' + s.cover + '">'; title = s.title; meta = s.artist + ' · ' + Math.round(s.bpm) + ' BPM · ' + fmtTime(s.duration);
-    } else if (r.type === 'help'){ ico = '?'; title = 'Как играть'; meta = 'Клавиши и колёсико'; }
-    else { ico = '⚙'; title = 'Настройки'; meta = 'Клавиши, скорость, калибровка'; }
+    } else if (r.type === 'help'){ ico = '?'; title = 'Как играть'; meta = 'Клавиши, колёсико, длинные ноты'; }
+    else { ico = '⚙'; title = 'Настройки'; meta = 'Клавиши, скорость, графика, звук'; }
     d.innerHTML = '<span class="ico">' + ico + '</span><span class="txt"><b></b><small></small></span>';
     d.querySelector('b').textContent = title; d.querySelector('small').textContent = meta;
     d.onclick = () => { selectRow(idx); if (r.type !== 'song') openModal(r.type); };
@@ -361,7 +413,8 @@ function renderMenu(){
     const c = $('chips'); c.innerHTML = '';
     DIFF_KEYS.forEach(k => {
       const b = document.createElement('div'); b.className = 'chip heavy' + (k === selDiff ? ' sel' : '');
-      b.innerHTML = '<span></span><em>' + '★'.repeat(DIFFS[k].stars) + '</em><small>' + s.charts[k].length + ' нот</small>';
+      const h = countHolds(s.charts[k]);
+      b.innerHTML = '<span></span><em>' + '★'.repeat(DIFFS[k].stars) + '</em><small>' + s.charts[k].length + ' нот' + (h ? ' · ' + h + ' длинн.' : '') + '</small>';
       b.firstChild.textContent = DIFFS[k].label;
       b.onclick = () => { selDiff = k; settings.diff = k; save('sb_settings', settings); renderMenu(); };
       c.appendChild(b);
@@ -375,6 +428,7 @@ function renderMenu(){
   $('recSub').textContent = best ? 'Ранг ' + best.rank + ' · ' + best.acc.toFixed(1) + '%' : 'Рекорда пока нет';
   const ks = KEYSETS[settings.keys].labels;
   $('keysHint').innerHTML = ks.map(k => '<kbd>' + k + '</kbd>').join(' ');
+  previewCurrent();
 }
 function selectRow(i){
   selRow = (i + ROWS.length) % ROWS.length;
@@ -387,14 +441,17 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = closeModal);
 ['helpModal', 'setModal'].forEach(id => $(id).addEventListener('mousedown', e => { if (e.target.id === id) closeModal(); }));
 
 function bindSettings(){
-  $('setKeys').value = settings.keys;
+  $('setKeys').value = settings.keys; $('setGfx').value = settings.gfx; $('setPrev').checked = !!settings.preview;
   $('setSpeed').value = settings.speed; $('setOffset').value = settings.offset; $('setVol').value = settings.vol;
   const upd = () => {
     $('outSpeed').textContent = settings.speed; $('outOffset').textContent = (settings.offset > 0 ? '+' : '') + settings.offset + ' мс';
     $('outVol').textContent = settings.vol + '%'; save('sb_settings', settings);
     if (ac) master.gain.value = settings.vol / 100;
+    if (prev.audio) prev.audio.volume = previewVol();
   };
   $('setKeys').onchange = e => { settings.keys = e.target.value; upd(); renderMenu(); };
+  $('setGfx').onchange = e => { settings.gfx = e.target.value; quality = 1; upd(); resize(); };
+  $('setPrev').onchange = e => { settings.preview = e.target.checked; upd(); if (settings.preview) previewCurrent(); else stopPreview(); };
   $('setSpeed').oninput = e => { settings.speed = +e.target.value; upd(); };
   $('setOffset').oninput = e => { settings.offset = +e.target.value; upd(); };
   $('setVol').oninput = e => { settings.vol = +e.target.value; upd(); };
@@ -402,37 +459,43 @@ function bindSettings(){
 }
 function show(id){ ['menu','pause','results'].forEach(x => $(x).classList.toggle('on', x === id)); }
 
-/* ---------- Состояние игры ---------- */
-const cv = $('game'), cx = cv.getContext('2d');
-let W = 0, H = 0, DPR = 1;
-let state = 'menu';        // menu | play | paused | results
+/* ---------- Состояние игры и канвас ---------- */
+const cv = $('game');
+let cx = cv.getContext('2d', { alpha:false });
+let W = 0, H = 0, DPR = 1, quality = 1;      // quality — множитель разрешения, «Авто» снижает его, если кадры долгие
+let state = 'menu';                          // menu | play | paused | results
 let G = null;
-let raf = 0, lastFrame = 0;
+let raf = 0, lastFrame = 0, slowFrames = 0;
 const fx = { particles:[], flares:[], laneGlow:[0,0,0], wheelGlow:{up:0, down:0}, popup:null };
+const cache = { bg:null, glow:null, glowY:0, track:null, trackX:0, hudL:null, hudR:null, hudRx:0 };
 
+function gfxQuality(){ return settings.gfx === 'low' ? 0.6 : settings.gfx === 'high' ? 1 : quality; }
 function resize(){
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  DPR = Math.max(0.5, Math.min(window.devicePixelRatio || 1, settings.gfx === 'high' ? 2 : 1.5) * gfxQuality());
   W = window.innerWidth; H = window.innerHeight;
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   cx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (G && (state === 'play' || state === 'paused')) buildCaches();
 }
 window.addEventListener('resize', resize); resize();
 
 function newRun(song, diff){
-  const notes = song.charts[diff].map(([ms, type]) => ({ t: ms / 1000, type, done:false, miss:false }));
+  const notes = song.charts[diff].map(([ms, type, dur]) => ({ t: ms / 1000, type, dur: dur ? dur / 1000 : 0, done:false, miss:false, active:false, endT:0, lastTick:0 }));
   const lanes = [[], [], []], wheel = [];
   notes.forEach(n => (n.type < 3 ? lanes[n.type] : wheel).push(n));
+  const N = notes.reduce((a, n) => a + (n.dur ? 2 : 1), 0);       // длинная нота = «голова» + «хвост»
   return {
-    song, diff, notes, lanes, wheel, ptr:[0,0,0], wptr:0, N: notes.length,
+    song, diff, notes, lanes, wheel, active:[], ptr:[0,0,0], wptr:0, N,
     pts:0, judged:0, wsum:0, combo:0, maxCombo:0,
     counts:{ EXACT:0, GREAT:0, GOOD:0, MISS:0 }, errs:[], early:0, late:0,
-    beatPtr:0, finishAt: Math.max(song.duration, (notes.length ? notes[notes.length-1].t : 0) + 1) + 0.6,
+    beatPtr:0, finishAt: Math.max(song.duration, (notes.length ? notes[notes.length-1].t + notes[notes.length-1].dur : 0) + 1) + 0.6,
   };
 }
 
 async function startGame(fileBlob){
   const song = curSong();
   $('play').disabled = true; $('msg').textContent = 'Загрузка песни…';
+  stopPreview(true);
   ensureAudio();
   try { await ac.resume(); } catch(e){}
   let buf;
@@ -444,18 +507,20 @@ async function startGame(fileBlob){
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'audio/*';
     inp.onchange = () => inp.files[0] && startGame(inp.files[0]);
     $('msg').appendChild(inp);
+    previewCurrent();
     return;
   }
   $('msg').textContent = ''; $('play').disabled = false;
   beginRun(song, buf);
 }
 function beginRun(song, buf){
-  stopSource();
+  stopSource(); stopPreview(true);
   G = newRun(song, selDiff);
   fx.particles.length = 0; fx.flares.length = 0; fx.popup = null; fx.laneGlow = [0,0,0]; fx.wheelGlow = {up:0, down:0};
-  wheelAcc = 0; lastTick = { '-1':-1, '1':-1 };
+  wheelAcc = 0; lastTick = { '-1':-1, '1':-1 }; slowFrames = 0;
   show(null); cv.style.display = 'block';
-  anchorClock(); calcTrack();
+  resize(); buildCaches();
+  anchorClock();
   const lead = 3;
   t0 = ac.currentTime + lead;
   src = ac.createBufferSource(); src.buffer = buf; src.connect(master); src.start(t0);
@@ -471,11 +536,13 @@ function pauseGame(){
 }
 function resumeGame(){
   if (state !== 'paused') return;
-  ac.resume().then(() => { anchorClock(); state = 'play'; show(null); lastFrame = performance.now(); raf = requestAnimationFrame(loop); });
+  ac.resume().then(() => { anchorClock(); state = 'play'; show(null); lastFrame = performance.now(); slowFrames = 0; raf = requestAnimationFrame(loop); });
 }
 function toMenu(){
   stopSource(); if (ac && ac.state === 'suspended') ac.resume();
-  state = 'menu'; cancelAnimationFrame(raf); cv.style.display = 'none'; renderMenu(); show('menu');
+  state = 'menu'; cancelAnimationFrame(raf); cv.style.display = 'none'; G = null;
+  for (const k in cache) cache[k] = null;            // освобождаем память
+  renderMenu(); show('menu');
 }
 
 /* ---------- Ввод ---------- */
@@ -515,7 +582,7 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => {
   const lane = KEYSETS[settings.keys].codes.indexOf(e.code);
-  if (lane >= 0) keyDown[lane] = false;
+  if (lane >= 0){ keyDown[lane] = false; if (state === 'play' && G) releaseKey(lane, eventSongTime(e)); }
 });
 window.addEventListener('blur', () => { keyDown.fill(false); if (state === 'play') pauseGame(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') pauseGame(); });
@@ -525,7 +592,7 @@ let wheelAcc = 0, lastTick = { '-1':-1, '1':-1 }, menuWheelLock = 0, menuAcc = 0
 const WHEEL_STEP = 30, TICK_LOCK = 0.08;
 window.addEventListener('wheel', e => {
   if (state === 'menu'){
-    if (modal || e.target.closest && e.target.closest('.card2')) return;
+    if (modal || (e.target.closest && e.target.closest('.card2'))) return;
     e.preventDefault();
     menuAcc += e.deltaY;
     const nowMs = performance.now();
@@ -551,23 +618,61 @@ window.addEventListener('wheel', e => {
 }, { passive:false });
 
 /* ---------- Попадания ---------- */
+function count(name, w){
+  G.counts[name]++; G.judged++; G.wsum += w; G.pts += w * 1e6 / G.N;
+  G.combo++; if (G.combo > G.maxCombo) G.maxCombo = G.combo;
+}
 function register(note, err, x, y, color){
   const a = Math.abs(err);
   const j = JUDGE.find(j => a <= j.win) || JUDGE[2];
   note.done = true;
-  G.counts[j.name]++; G.judged++; G.wsum += j.w; G.pts += j.w * 1e6 / G.N;
-  G.combo++; if (G.combo > G.maxCombo) G.maxCombo = G.combo;
+  count(j.name, j.w);
   G.errs.push(err);
   let tag = '';
   if (j.name !== 'EXACT'){ if (err < 0){ G.early++; tag = 'рано'; } else { G.late++; tag = 'поздно'; } }
   fx.popup = { text:j.name, sub:tag, color:j.color, t:performance.now() };
   fx.flares.push({ x, y, color, t:performance.now(), big: j.name === 'EXACT' });
   burst(x, y, color, j.name === 'EXACT' ? 16 : 9);
+  if (note.dur){                       // длинная нота: теперь её нужно удерживать / крутить колёсико
+    note.active = true; note.endT = note.t + note.dur; note.lastTick = note.t + err;
+    G.active.push(note);
+  }
 }
 function missNote(note){
-  note.miss = true; note.done = true;
-  G.counts.MISS++; G.judged++; G.combo = 0;
+  const c = note.dur ? 2 : 1;          // у длинной ноты пропадают и «голова», и «хвост»
+  note.miss = true; note.done = true; note.active = false;
+  G.counts.MISS += c; G.judged += c; G.combo = 0;
   fx.popup = { text:'MISS', sub:'', color:'#ff5a6a', t:performance.now() };
+}
+function holdPos(n){ return n.type < 3 ? [X(TR.laneL(n.type) + 0.5, 1), TR.yHit] : [X(TR.wheelL + TR.ww / 2, 1), TR.yHit]; }
+function endHold(n, name){
+  n.active = false;
+  const i = G.active.indexOf(n); if (i >= 0) G.active.splice(i, 1);
+  if (name === 'MISS'){
+    n.miss = true; G.counts.MISS++; G.judged++; G.combo = 0;
+    fx.popup = { text:'MISS', sub:'держи дольше', color:'#ff5a6a', t:performance.now() };
+  } else {
+    const j = JUDGE.find(j => j.name === name);
+    count(j.name, j.w);
+    fx.popup = { text:j.name, sub:'', color:j.color, t:performance.now() };
+    const [x, y] = holdPos(n), col = n.type < 3 ? LANE_COLORS[n.type] : (n.type === 3 ? WHEEL_UP : WHEEL_DOWN);
+    fx.flares.push({ x, y, color:col, t:performance.now(), big:false }); burst(x, y, col, 8);
+  }
+}
+function releaseKey(lane, tt){
+  const n = G.active.find(h => h.type === lane); if (!n) return;
+  const e = tt - n.endT;
+  endHold(n, e >= -0.05 ? 'EXACT' : e >= -0.10 ? 'GREAT' : e >= -0.15 ? 'GOOD' : 'MISS');
+}
+function updateHolds(cur){
+  for (let i = G.active.length - 1; i >= 0; i--){
+    const n = G.active[i];
+    if (n.type < 3) fx.laneGlow[n.type] = Math.max(fx.laneGlow[n.type], 0.7);
+    else fx.wheelGlow[n.type === 3 ? 'up' : 'down'] = Math.max(fx.wheelGlow[n.type === 3 ? 'up' : 'down'], 0.7);
+    if (cur >= n.endT - 0.05){ endHold(n, 'EXACT'); continue; }
+    if (n.type < 3){ if (!keyDown[n.type]) releaseKey(n.type, cur); }   // подстраховка, если keyup потерялся
+    else if (cur - n.lastTick > 0.32) endHold(n, 'MISS');                // колёсико перестали крутить
+  }
 }
 function hitKey(lane, tt){
   fx.laneGlow[lane] = 1;
@@ -582,6 +687,7 @@ function hitKey(lane, tt){
 }
 function hitWheel(type, tt){
   fx.wheelGlow[type === 3 ? 'up' : 'down'] = 1;
+  for (const h of G.active) if (h.type === type) h.lastTick = tt;     // продолжаем длинную ноту
   for (let i = G.wptr; i < G.wheel.length; i++){
     const n = G.wheel[i];
     if (n.done) continue;
@@ -605,6 +711,7 @@ function updateMisses(cur){
   }
 }
 function burst(x, y, color, n){
+  if (fx.particles.length > 120) return;
   for (let i = 0; i < n; i++){
     const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.4, v = 140 + Math.random() * 320;
     fx.particles.push({ x, y, vx:Math.cos(a) * v, vy:Math.sin(a) * v, life:0.4 + Math.random() * 0.35, max:0.75, color });
@@ -615,7 +722,7 @@ function burst(x, y, color, n){
    ГЕОМЕТРИЯ: псевдо-3D дорожка. Мировая координата x — в «ширинах дорожки»,
    глубина — время до ноты. Для плоскости земли: y = yh + (yHit - yh)·s, ширина ∝ s.
    ===================================================================== */
-const ROLL = 0.045;                 // лёгкий крен дорожки, как на референсе
+const ROLL = 0.045;                 // лёгкий крен дорожки
 let TR = null;
 function calcTrack(){
   const gap = 0.3, ww = 1.3, total = 3 + gap + ww;
@@ -636,8 +743,8 @@ function rr(x, y, w, h, r){
 }
 function hexA(hex, a){ const n = parseInt(hex.slice(1), 16); return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; }
 function poly(pts){ cx.beginPath(); cx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) cx.lineTo(pts[i][0], pts[i][1]); cx.closePath(); }
-// трапеция между двумя «глубинами» (s) для отрезка xa..xb
 function band(xa, xb, sN, sF){ poly([[X(xa, sN), yOf(sN)], [X(xb, sN), yOf(sN)], [X(xb, sF), yOf(sF)], [X(xa, sF), yOf(sF)]]); }
+function para(x, y, w, h, sk){ cx.beginPath(); cx.moveTo(x + sk, y); cx.lineTo(x + w + sk, y); cx.lineTo(x + w, y + h); cx.lineTo(x, y + h); cx.closePath(); }
 
 function envAt(song, t){
   const i = Math.max(0, Math.min(song.env.length - 1, Math.floor(t * 10)));
@@ -651,8 +758,41 @@ function beatPulse(cur){
   return Math.exp(-(ms - b[G.beatPtr]) / 1000 * 7);
 }
 
-/* ---------- Рисование ---------- */
-function drawBackground(cur, pulse){
+/* ---------- Кэш статичных слоёв: рисуются один раз, а не 60 раз в секунду ---------- */
+function mk(w, h, sc){
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * sc)); c.height = Math.max(1, Math.round(h * sc));
+  const x = c.getContext('2d'); x.setTransform(sc, 0, 0, sc, 0, 0);
+  return [c, x];
+}
+function withCtx(x, fn){ const o = cx; cx = x; try { fn(); } finally { cx = o; } }
+
+function buildCaches(){
+  calcTrack();
+  let x;
+  [cache.bg, x] = mk(W, H, DPR); withCtx(x, paintBackground);
+  const gy0 = Math.round(H * 0.3);
+  [cache.glow, x] = mk(W / 4, (H - gy0) / 4, 1);
+  withCtx(x, () => {
+    const gx = W / 8, gy = (H * 0.82 - gy0) / 4, g = cx.createRadialGradient(gx, gy, 2, gx, gy, Math.max(W, H) * 0.75 / 4);
+    g.addColorStop(0, hexA(G.song.color, 1)); g.addColorStop(1, hexA(G.song.color, 0));
+    cx.fillStyle = g; cx.fillRect(0, 0, W / 4, (H - gy0) / 4);
+    // плавно гасим верхний край, чтобы не было видно границы слоя
+    cx.globalCompositeOperation = 'destination-in';
+    const m = cx.createLinearGradient(0, 0, 0, (H - gy0) / 4); m.addColorStop(0, 'rgba(0,0,0,0)'); m.addColorStop(0.4, 'rgba(0,0,0,1)'); m.addColorStop(1, 'rgba(0,0,0,1)');
+    cx.fillStyle = m; cx.fillRect(0, 0, W / 4, (H - gy0) / 4);
+  });
+  // дорожка рисуется сразу с креном и обрезается по её ширине — на кадр остаётся один быстрый прямоугольный blit
+  const half = (TR.total / 2 + 0.7) * TR.px * S_NEAR() + 70, bx0 = Math.max(0, Math.floor(TR.cx - half)), bx1 = Math.min(W, Math.ceil(TR.cx + half));
+  cache.trackX = bx0;
+  [cache.track, x] = mk(bx1 - bx0, H, DPR);
+  withCtx(x, () => { cx.translate(-bx0, 0); cx.translate(TR.cx, TR.yHit); cx.rotate(ROLL); cx.translate(-TR.cx, -TR.yHit); paintTrack(); });
+  // свечение только в нижней части экрана
+  cache.glowY = Math.round(H * 0.3);
+  paintHud();
+}
+
+function paintBackground(){
   const song = G.song, c = song.color;
   const bg = cx.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, '#0b0620'); bg.addColorStop(0.6, '#150a38'); bg.addColorStop(1, '#0a0a22');
@@ -660,56 +800,90 @@ function drawBackground(cur, pulse){
   const img = covers[song.id];
   if (img && img.complete && img.naturalWidth){
     const k = Math.max(W / img.naturalWidth, H / img.naturalHeight);
-    cx.globalAlpha = 0.16 + pulse * 0.04;
+    cx.globalAlpha = 0.17;
     cx.drawImage(img, (W - img.naturalWidth * k) / 2, (H - img.naturalHeight * k) / 2, img.naturalWidth * k, img.naturalHeight * k);
     cx.globalAlpha = 1;
   }
-  const e = envAt(song, Math.max(cur, 0));
-  // лучи из точки схода
   const vx = TR.cx, vy = TR.yh + H * 0.12;
   cx.save(); cx.globalCompositeOperation = 'lighter';
   for (let i = 0; i < 22; i++){
-    const a = Math.PI / 2 + (i - 10.5) * 0.17 + Math.sin(cur * 0.25 + i) * 0.01;
-    const al = (0.03 + 0.05 * ((i * 7) % 5) / 5) * (0.7 + e * 0.8 + pulse * 0.6);
-    cx.strokeStyle = hexA(i % 3 === 0 ? '#ff4fd8' : i % 3 === 1 ? '#6f6bff' : c, al);
+    const a = Math.PI / 2 + (i - 10.5) * 0.17;
+    cx.strokeStyle = hexA(i % 3 === 0 ? '#ff4fd8' : i % 3 === 1 ? '#6f6bff' : c, 0.05 + 0.05 * ((i * 7) % 5) / 5);
     cx.lineWidth = 6 + (i % 4) * 5;
     cx.beginPath(); cx.moveTo(vx, vy); cx.lineTo(vx + Math.cos(a) * H * 2.2, vy + Math.sin(a) * H * 2.2); cx.stroke();
   }
   cx.restore();
-  const g = cx.createRadialGradient(W / 2, H * 0.82, 10, W / 2, H * 0.82, Math.max(W, H) * 0.75);
-  g.addColorStop(0, hexA(c, 0.12 + e * 0.2 + pulse * 0.08)); g.addColorStop(1, 'rgba(7,5,20,0)');
-  cx.fillStyle = g; cx.fillRect(0, 0, W, H);
+  const v = cx.createLinearGradient(0, 0, 0, H);
+  v.addColorStop(0, 'rgba(5,3,16,.45)'); v.addColorStop(0.5, 'rgba(5,3,16,0)'); v.addColorStop(1, 'rgba(5,3,16,.35)');
+  cx.fillStyle = v; cx.fillRect(0, 0, W, H);
 }
 
-function drawTrack(cur, pulse){
+function paintTrack(){
   const sN = S_NEAR(), sF = S_FAR(), left = TR.left, right = TR.right, kr = TR.left + 3;
-  // боковые неоновые стойки
   cx.save(); cx.globalCompositeOperation = 'lighter';
   [[left - 0.55, left - 0.05, '#ff3fb0'], [right + 0.05, right + 0.55, '#35e0ff']].forEach(([a, b, col]) => {
     const gr = cx.createLinearGradient(0, yOf(sF), 0, yOf(sN));
-    gr.addColorStop(0, hexA(col, 0)); gr.addColorStop(1, hexA(col, 0.30 + pulse * 0.25));
+    gr.addColorStop(0, hexA(col, 0)); gr.addColorStop(1, hexA(col, 0.36));
     cx.fillStyle = gr; band(a, b, sN, sF); cx.fill();
   });
   cx.restore();
-  // поверхность клавиш
   let gr = cx.createLinearGradient(0, yOf(sF), 0, yOf(sN));
   gr.addColorStop(0, 'rgba(70,40,190,0)'); gr.addColorStop(0.3, 'rgba(92,56,226,.62)'); gr.addColorStop(1, 'rgba(150,110,255,.82)');
   cx.fillStyle = gr; band(left, kr, sN, sF); cx.fill();
-  for (let i = 1; i < 3; i += 1){ cx.fillStyle = 'rgba(255,255,255,.05)'; band(TR.laneL(i), TR.laneL(i + 1), sN, sF); cx.fill(); }
-  // поверхность колёсика
+  cx.fillStyle = 'rgba(255,255,255,.05)'; band(TR.laneL(1), TR.laneL(2), sN, sF); cx.fill();
   gr = cx.createLinearGradient(0, yOf(sF), 0, yOf(sN));
   gr.addColorStop(0, 'rgba(20,120,170,0)'); gr.addColorStop(0.3, 'rgba(30,160,200,.55)'); gr.addColorStop(1, 'rgba(90,235,235,.75)');
   cx.fillStyle = gr; band(TR.wheelL, right, sN, sF); cx.fill();
-  // бегущие шевроны на дорожке колёсика (визуальная подсказка «крутить»)
-  cx.save(); cx.globalAlpha = 0.18; cx.strokeStyle = '#fff'; cx.lineWidth = 3;
+  const line = (xw, w, col, blur) => {
+    cx.strokeStyle = col; cx.lineWidth = w; cx.shadowColor = col; cx.shadowBlur = blur;
+    cx.beginPath(); cx.moveTo(X(xw, sN), yOf(sN)); cx.lineTo(X(xw, sF), yOf(sF)); cx.stroke(); cx.shadowBlur = 0;
+  };
+  line(TR.laneL(1), 2, 'rgba(255,255,255,.38)', 0); line(TR.laneL(2), 2, 'rgba(255,255,255,.38)', 0);
+  line(left, 4, 'rgba(205,190,255,.9)', 16); line(kr, 4, 'rgba(205,190,255,.9)', 16);
+  line(TR.wheelL, 4, 'rgba(150,250,250,.95)', 16); line(right, 4, 'rgba(150,250,250,.95)', 16);
+  cx.shadowColor = '#c9b8ff'; cx.shadowBlur = 20; cx.fillStyle = '#fff';
+  cx.fillRect(X(left, 1) - 8, TR.yHit - 3, TR.total * TR.px + 16, 6);
+  cx.shadowBlur = 0;
+}
+
+function paintHud(){
+  const k = TR.k, song = G.song, px = 16, py = 18, pw = 372 * k, ph = 84 * k;
+  let x;
+  [cache.hudL, x] = mk(px + pw + 40 * k, py + ph + 10, DPR);
+  withCtx(x, () => {
+    para(px, py, pw, ph, 18 * k); cx.fillStyle = 'rgba(12,8,36,.78)'; cx.fill();
+    cx.lineWidth = 2; cx.strokeStyle = 'rgba(255,255,255,.55)'; cx.stroke();
+    para(px, py, 8 * k, ph, 18 * k); cx.fillStyle = song.color; cx.fill();
+    const img = covers[song.id], isz = 60 * k, ix = px + 30 * k, iy = py + (ph - isz) / 2;
+    if (img && img.complete && img.naturalWidth){ cx.save(); rr(ix, iy, isz, isz, 8 * k); cx.clip(); cx.drawImage(img, ix, iy, isz, isz); cx.restore(); }
+    rr(ix, iy, isz, isz, 8 * k); cx.lineWidth = 2.5; cx.strokeStyle = '#fff'; cx.stroke();
+  });
+  const title = song.title, sub = DIFFS[G.diff].label.toUpperCase() + '  ·  ' + Math.round(song.bpm) + ' BPM';
+  cx.font = '800 ' + (20 * k) + 'px system-ui,sans-serif';
+  const rw = Math.max(cx.measureText(title).width, 150 * k) + 56 * k, rh = 64 * k, mg = 30;
+  [cache.hudR, x] = mk(rw + mg * 2, py + rh + 10, DPR);
+  cache.hudRx = W - 16 - rw - mg;
+  withCtx(x, () => {
+    para(mg, py, rw, rh, -16 * k); cx.fillStyle = 'rgba(12,8,36,.78)'; cx.fill(); cx.lineWidth = 2; cx.strokeStyle = 'rgba(255,255,255,.55)'; cx.stroke();
+    para(mg + rw - 8 * k, py, 8 * k, rh, -16 * k); cx.fillStyle = song.color; cx.fill();
+    cx.textAlign = 'right'; cx.fillStyle = '#fff'; cx.font = '800 ' + (20 * k) + 'px system-ui,sans-serif'; cx.fillText(title, mg + rw - 26 * k, py + 28 * k);
+    cx.font = '700 ' + (13 * k) + 'px system-ui,sans-serif'; cx.fillStyle = 'rgba(210,205,255,.85)'; cx.fillText(sub, mg + rw - 26 * k, py + 50 * k);
+  });
+}
+
+/* ---------- Кадр ---------- */
+function drawTrack(cur, pulse){
+  const left = TR.left, right = TR.right;
+  // бегущие шевроны на дорожке колёсика
+  cx.globalAlpha = 0.18; cx.strokeStyle = '#fff'; cx.lineWidth = 3;
   const wc = TR.wheelL + TR.ww / 2;
+  cx.beginPath();
   for (let i = 0; i < 6; i++){
     const u = ((i / 6) + cur * 0.4) % 1, p = proj(u * TR.A * 1.1);
-    cx.beginPath(); cx.moveTo(X(wc - 0.25, p.s), p.y + 8 * p.s); cx.lineTo(X(wc, p.s), p.y - 6 * p.s); cx.lineTo(X(wc + 0.25, p.s), p.y + 8 * p.s); cx.stroke();
+    cx.moveTo(X(wc - 0.25, p.s), p.y + 8 * p.s); cx.lineTo(X(wc, p.s), p.y - 6 * p.s); cx.lineTo(X(wc + 0.25, p.s), p.y + 8 * p.s);
   }
-  cx.restore();
-
-  // линии долей (поперечные)
+  cx.stroke(); cx.globalAlpha = 1;
+  // линии долей
   const b = G.song.beats;
   for (let i = 0; i < b.length; i++){
     const td = b[i] / 1000 - cur;
@@ -734,20 +908,14 @@ function drawTrack(cur, pulse){
     grd.addColorStop(0, hexA(col, 0.55 * wg)); grd.addColorStop(1, hexA(col, 0));
     cx.fillStyle = grd; band(TR.wheelL, right, 1, sH); cx.fill();
   }
-  // разделители дорожек
-  const line = (xw, w, col, blur) => {
-    cx.strokeStyle = col; cx.lineWidth = w; cx.shadowColor = col; cx.shadowBlur = blur;
-    cx.beginPath(); cx.moveTo(X(xw, sN), yOf(sN)); cx.lineTo(X(xw, sF), yOf(sF)); cx.stroke(); cx.shadowBlur = 0;
-  };
-  line(TR.laneL(1), 2, 'rgba(255,255,255,.38)', 0); line(TR.laneL(2), 2, 'rgba(255,255,255,.38)', 0);
-  const edge = 'rgba(205,190,255,' + (0.85 + pulse * 0.15) + ')';
-  line(left, 4, edge, 16); line(kr, 4, edge, 16);
-  line(TR.wheelL, 4, 'rgba(150,250,250,.95)', 16); line(right, 4, 'rgba(150,250,250,.95)', 16);
-  // линия попадания
-  cx.save();
-  cx.shadowColor = '#c9b8ff'; cx.shadowBlur = 20; cx.fillStyle = '#fff';
-  cx.fillRect(X(left, 1) - 8, TR.yHit - 3, TR.total * TR.px + 16, 6);
-  cx.restore();
+  // пульс на границах дорожек
+  if (pulse > 0.05){
+    const sN = S_NEAR(), sF = S_FAR();
+    cx.strokeStyle = 'rgba(255,255,255,' + (pulse * 0.55) + ')'; cx.lineWidth = 3;
+    cx.beginPath();
+    [left, TR.left + 3, TR.wheelL, right].forEach(xw => { cx.moveTo(X(xw, sN), yOf(sN)); cx.lineTo(X(xw, sF), yOf(sF)); });
+    cx.stroke();
+  }
 }
 
 function arrow(x, y, size, up, color){
@@ -781,134 +949,161 @@ function drawReceptors(){
   });
 }
 
+// «таблетка» ноты без дорогих теней: подложка-свечение + заливка + блик
+function capsule(x0, x1, y, h, s, col, alpha, glow){
+  const w = x1 - x0, r = Math.max(3, 10 * s);
+  if (glow){ cx.globalAlpha = alpha * 0.28; rr(x0 - 5 * s, y - h / 2 - 5 * s, w + 10 * s, h + 10 * s, r + 4 * s); cx.fillStyle = col; cx.fill(); }
+  cx.globalAlpha = alpha; rr(x0, y - h / 2, w, h, r); cx.fillStyle = col; cx.fill();
+  cx.lineWidth = Math.max(1, 2 * s); cx.strokeStyle = 'rgba(255,255,255,.85)'; cx.stroke();
+  cx.globalAlpha = alpha * 0.55; rr(x0 + 3 * s, y - h / 2 + 2 * s, w - 6 * s, h * 0.34, Math.max(2, 5 * s)); cx.fillStyle = '#fff'; cx.fill();
+  cx.globalAlpha = 1;
+}
+
 function drawNotes(cur){
+  const pulse = 0.5 + 0.5 * Math.sin(cur * 18);
   for (let k = 0; k < G.notes.length; k++){
     const n = G.notes[k];
-    if (n.done && !n.miss) continue;
+    if (n.done && !n.miss && !n.active) continue;
     const td = n.t - cur;
     if (td > TR.A * 1.05) break;
-    const p = proj(td);
-    if (p.y > H + 40) continue;
+    const hold = n.dur > 0;
+    const tdTail = td + n.dur;
+    // всё ниже экрана — пропускаем
+    if ((hold ? proj(tdTail) : proj(td)).y > H + 40) continue;
     const isW = n.type >= 3;
     const xa = isW ? TR.wheelL + 0.07 : TR.laneL(n.type) + 0.07, xb = isW ? TR.right - 0.07 : TR.laneL(n.type + 1) - 0.07;
     const col = isW ? (n.type === 3 ? WHEEL_UP : WHEEL_DOWN) : LANE_COLORS[n.type];
-    const x0 = X(xa, p.s), x1 = X(xb, p.s), h = 42 * TR.k * p.s, w = x1 - x0;
+    const tdHead = n.active ? 0 : td;
+    const p = proj(tdHead);
     const fade = Math.min(1, Math.max(0, (1.05 - p.u) / 0.2));
-    cx.globalAlpha = (n.miss ? 0.3 : 1) * fade;
-    cx.shadowColor = col; cx.shadowBlur = n.miss ? 0 : 18 * p.s;
-    rr(x0, p.y - h / 2, w, h, Math.max(3, 10 * p.s));
-    const g = cx.createLinearGradient(0, p.y - h / 2, 0, p.y + h / 2);
-    g.addColorStop(0, '#ffffff'); g.addColorStop(0.3, col); g.addColorStop(1, col);
-    cx.fillStyle = g; cx.fill();
-    cx.shadowBlur = 0;
-    cx.lineWidth = Math.max(1, 2 * p.s); cx.strokeStyle = 'rgba(255,255,255,.85)'; cx.stroke();
+    const a = (n.miss ? 0.3 : 1) * fade;
+    if (hold){
+      const pT = proj(Math.min(tdTail, TR.A * 1.05));
+      if (pT.y < p.y){
+        const aL = xa + 0.15, bR = xb - 0.15;
+        poly([[X(aL, p.s), p.y], [X(bR, p.s), p.y], [X(bR, pT.s), pT.y], [X(aL, pT.s), pT.y]]);
+        cx.globalAlpha = a * (n.active ? 0.55 + 0.2 * pulse : 0.34); cx.fillStyle = col; cx.fill();
+        cx.globalAlpha = a * (n.active ? 1 : 0.75); cx.strokeStyle = '#fff'; cx.lineWidth = Math.max(1, 2.2 * p.s); cx.stroke();
+        if (isW){   // стрелки внутри длинной «колёсной» ноты — подсказка крутить
+          cx.globalAlpha = a * 0.7;
+          const cnt = 5;
+          for (let j = 0; j < cnt; j++){
+            const f = ((j + (n.active ? (cur * 2) % 1 : 0.5)) / cnt) % 1, tj = Math.max(0, tdHead) + (Math.min(tdTail, TR.A * 1.05) - Math.max(0, tdHead)) * f;
+            const q = proj(tj); arrow((X(aL, q.s) + X(bR, q.s)) / 2, q.y, 9 * TR.k * q.s, n.type === 3, 'rgba(255,255,255,.9)');
+          }
+        }
+        if (tdTail < TR.A * 1.05){   // «хвост»
+          const h2 = 18 * TR.k * pT.s;
+          cx.globalAlpha = a; rr(X(xa + 0.08, pT.s), pT.y - h2 / 2, X(xb - 0.08, pT.s) - X(xa + 0.08, pT.s), h2, Math.max(2, 6 * pT.s));
+          cx.fillStyle = col; cx.fill(); cx.lineWidth = Math.max(1, 1.6 * pT.s); cx.strokeStyle = '#fff'; cx.stroke();
+        }
+        cx.globalAlpha = 1;
+      }
+    }
+    if (p.y > H + 40) continue;
+    const x0 = X(xa, p.s), x1 = X(xb, p.s), h = 42 * TR.k * p.s;
+    capsule(x0, x1, p.y, h, p.s, col, a, !n.miss);
     if (isW) arrow((x0 + x1) / 2, p.y, 9.5 * TR.k * p.s, n.type === 3, 'rgba(7,10,28,.85)');
-    cx.globalAlpha = 1;
+    if (hold && !isW){ cx.globalAlpha = a * 0.9; cx.fillStyle = 'rgba(7,10,28,.8)'; cx.fillRect((x0 + x1) / 2 - 12 * p.s, p.y - 2 * p.s, 24 * p.s, 4 * p.s); cx.globalAlpha = 1; }
   }
 }
 
+const flareCache = {};
+function flareSprite(color){
+  if (!flareCache[color]){
+    const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d');
+    const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, 'rgba(255,255,255,.95)'); g.addColorStop(0.35, hexA(color, 0.5)); g.addColorStop(1, hexA(color, 0));
+    x.fillStyle = g; x.fillRect(0, 0, 128, 128); flareCache[color] = c;
+  }
+  return flareCache[color];
+}
 function drawEffects(dt){
   const now = performance.now();
-  cx.save(); cx.globalCompositeOperation = 'lighter';
-  for (let i = fx.flares.length - 1; i >= 0; i--){
-    const f = fx.flares[i], age = (now - f.t) / 1000;
-    if (age > 0.32){ fx.flares.splice(i, 1); continue; }
-    const a = 1 - age / 0.32, r = (f.big ? 120 : 80) * TR.k * (0.6 + age * 1.5);
-    const g = cx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r);
-    g.addColorStop(0, 'rgba(255,255,255,' + 0.95 * a + ')'); g.addColorStop(0.35, hexA(f.color, 0.5 * a)); g.addColorStop(1, hexA(f.color, 0));
-    cx.fillStyle = g; cx.beginPath(); cx.arc(f.x, f.y, r, 0, 7); cx.fill();
-    cx.fillStyle = 'rgba(255,255,255,' + 0.8 * a + ')';
-    cx.fillRect(f.x - r * 1.5, f.y - 2, r * 3, 4); cx.fillRect(f.x - 2, f.y - r * 1.1, 4, r * 1.1);
+  if (fx.flares.length){
+    cx.save(); cx.globalCompositeOperation = 'lighter';
+    for (let i = fx.flares.length - 1; i >= 0; i--){
+      const f = fx.flares[i], age = (now - f.t) / 1000;
+      if (age > 0.32){ fx.flares.splice(i, 1); continue; }
+      const a = 1 - age / 0.32, r = (f.big ? 120 : 80) * TR.k * (0.6 + age * 1.5);
+      cx.globalAlpha = a; cx.drawImage(flareSprite(f.color), f.x - r, f.y - r, r * 2, r * 2);
+      cx.fillStyle = '#fff'; cx.globalAlpha = 0.8 * a;
+      cx.fillRect(f.x - r * 1.5, f.y - 2, r * 3, 4); cx.fillRect(f.x - 2, f.y - r * 1.1, 4, r * 1.1);
+    }
+    cx.restore();
   }
-  cx.restore();
   for (let i = fx.particles.length - 1; i >= 0; i--){
     const p = fx.particles[i]; p.life -= dt;
     if (p.life <= 0){ fx.particles.splice(i, 1); continue; }
     p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 560 * dt;
-    cx.globalAlpha = Math.max(0, p.life / p.max); cx.fillStyle = '#fff';
+    cx.globalAlpha = Math.max(0, p.life / p.max); cx.fillStyle = p.color;
     cx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
-    cx.fillStyle = p.color; cx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
   }
   cx.globalAlpha = 1;
 }
 
-function para(x, y, w, h, sk){ cx.beginPath(); cx.moveTo(x + sk, y); cx.lineTo(x + w + sk, y); cx.lineTo(x + w, y + h); cx.lineTo(x, y + h); cx.closePath(); }
-
+function outlined(text, x, y, fill){
+  cx.lineJoin = 'round'; cx.lineWidth = 7; cx.strokeStyle = 'rgba(10,5,40,.65)'; cx.strokeText(text, x, y);
+  cx.fillStyle = fill; cx.fillText(text, x, y);
+}
 function drawHUD(cur){
   const k = TR.k, song = G.song;
   cx.textBaseline = 'alphabetic';
-  // прогресс
   cx.fillStyle = 'rgba(255,255,255,.12)'; cx.fillRect(0, 0, W, 4);
   cx.fillStyle = song.color; cx.fillRect(0, 0, W * Math.max(0, Math.min(1, cur / song.duration)), 4);
-  // плашка счёта (слева сверху)
-  const px = 16, py = 18, pw = 372 * k, ph = 84 * k;
-  para(px, py, pw, ph, 18 * k); cx.fillStyle = 'rgba(12,8,36,.78)'; cx.fill();
-  cx.lineWidth = 2; cx.strokeStyle = 'rgba(255,255,255,.55)'; cx.stroke();
-  para(px, py, 8 * k, ph, 18 * k); cx.fillStyle = song.color; cx.fill();
-  const img = covers[song.id], isz = 60 * k, ix = px + 30 * k, iy = py + (ph - isz) / 2;
-  if (img && img.complete && img.naturalWidth){ cx.save(); rr(ix, iy, isz, isz, 8 * k); cx.clip(); cx.drawImage(img, ix, iy, isz, isz); cx.restore(); }
-  rr(ix, iy, isz, isz, 8 * k); cx.lineWidth = 2.5; cx.strokeStyle = '#fff'; cx.stroke();
+  cx.drawImage(cache.hudL, 0, 0, cache.hudL.width / DPR, cache.hudL.height / DPR);
+  cx.drawImage(cache.hudR, cache.hudRx, 0, cache.hudR.width / DPR, cache.hudR.height / DPR);
+  const px = 16, py = 18, ph = 84 * k, isz = 60 * k, tx = px + 30 * k + isz + 18 * k, ty = py + 44 * k;
   const str = pad9(G.pts), nz = str.search(/[1-9]/), lead = nz < 0 ? str.length : nz;
   cx.font = '900 italic ' + (36 * k) + 'px system-ui,sans-serif'; cx.textAlign = 'left';
-  const tx = ix + isz + 18 * k, ty = py + 44 * k;
   cx.fillStyle = 'rgba(255,255,255,.28)'; cx.fillText(str.slice(0, lead), tx, ty);
   const wz = cx.measureText(str.slice(0, lead)).width;
   cx.fillStyle = '#fff'; cx.fillText(str.slice(lead), tx + wz, ty);
   const acc = G.judged ? G.wsum / G.judged * 100 : 100;
   cx.font = '700 ' + (15 * k) + 'px system-ui,sans-serif'; cx.fillStyle = 'rgba(210,205,255,.85)';
   cx.fillText('ACC ' + acc.toFixed(1) + '%   ·   MAX COMBO ' + G.maxCombo, tx, py + 70 * k);
-  // плашка названия (справа сверху)
-  const title = song.title, sub = DIFFS[G.diff].label.toUpperCase() + '  ·  ' + Math.round(song.bpm) + ' BPM';
-  cx.font = '800 ' + (20 * k) + 'px system-ui,sans-serif';
-  const rw = Math.max(cx.measureText(title).width, 150 * k) + 56 * k, rx = W - 16 - rw, rh = 64 * k;
-  para(rx, py, rw, rh, -16 * k); cx.fillStyle = 'rgba(12,8,36,.78)'; cx.fill(); cx.lineWidth = 2; cx.strokeStyle = 'rgba(255,255,255,.55)'; cx.stroke();
-  para(rx + rw - 8 * k, py, 8 * k, rh, -16 * k); cx.fillStyle = song.color; cx.fill();
-  cx.textAlign = 'right'; cx.fillStyle = '#fff'; cx.fillText(title, W - 16 - 26 * k, py + 28 * k);
-  cx.font = '700 ' + (13 * k) + 'px system-ui,sans-serif'; cx.fillStyle = 'rgba(210,205,255,.85)'; cx.fillText(sub, W - 16 - 26 * k, py + 50 * k);
-  // комбо
   cx.textAlign = 'center';
   if (G.combo >= 2){
-    cx.fillStyle = 'rgba(255,255,255,.92)'; cx.font = '900 italic ' + (58 * k) + 'px system-ui,sans-serif';
-    cx.shadowColor = '#8f6bff'; cx.shadowBlur = 18;
-    cx.fillText(G.combo, TR.cx, H * 0.30);
-    cx.shadowBlur = 0;
-    cx.fillStyle = 'rgba(205,200,255,.8)'; cx.font = '800 ' + (14 * k) + 'px system-ui,sans-serif'; cx.fillText('COMBO', TR.cx, H * 0.30 + 22 * k);
+    cx.font = '900 italic ' + (58 * k) + 'px system-ui,sans-serif'; outlined(String(G.combo), TR.cx, H * 0.30, 'rgba(255,255,255,.95)');
+    cx.fillStyle = 'rgba(205,200,255,.85)'; cx.font = '800 ' + (14 * k) + 'px system-ui,sans-serif'; cx.fillText('COMBO', TR.cx, H * 0.30 + 22 * k);
   }
-  // оценка попадания
   if (fx.popup){
     const age = (performance.now() - fx.popup.t) / 1000;
     if (age < 0.6){
       const sc = 1 + Math.max(0, 0.2 - age) * 1.8;
       cx.globalAlpha = Math.min(1, (0.6 - age) / 0.25);
-      cx.font = '900 italic ' + (34 * k * sc) + 'px system-ui,sans-serif';
-      cx.shadowColor = fx.popup.color; cx.shadowBlur = 16; cx.fillStyle = fx.popup.color;
-      cx.fillText(fx.popup.text, TR.cx, H * 0.60);
-      cx.shadowBlur = 0;
-      if (fx.popup.sub){ cx.font = '700 ' + (14 * k) + 'px system-ui,sans-serif'; cx.fillText(fx.popup.sub, TR.cx, H * 0.60 + 24 * k); }
+      cx.font = '900 italic ' + (34 * k * sc) + 'px system-ui,sans-serif'; outlined(fx.popup.text, TR.cx, H * 0.60, fx.popup.color);
+      if (fx.popup.sub){ cx.font = '700 ' + (14 * k) + 'px system-ui,sans-serif'; cx.fillStyle = fx.popup.color; cx.fillText(fx.popup.sub, TR.cx, H * 0.60 + 24 * k); }
       cx.globalAlpha = 1;
     }
   }
-  // отсчёт
   if (cur < 0){
-    cx.fillStyle = '#fff'; cx.font = '900 italic ' + (120 * k) + 'px system-ui,sans-serif'; cx.shadowColor = '#8f6bff'; cx.shadowBlur = 30;
-    cx.fillText(Math.ceil(-cur), W / 2, H * 0.42); cx.shadowBlur = 0;
-    cx.fillStyle = 'rgba(225,222,255,.85)'; cx.font = '700 ' + (18 * k) + 'px system-ui,sans-serif';
-    cx.fillText('Клавиши ' + KEYSETS[settings.keys].labels.join(' ') + ' + колёсико мыши', W / 2, H * 0.42 + 46 * k);
+    cx.font = '900 italic ' + (120 * k) + 'px system-ui,sans-serif'; outlined(String(Math.ceil(-cur)), W / 2, H * 0.42, '#fff');
+    cx.fillStyle = 'rgba(225,222,255,.9)'; cx.font = '700 ' + (18 * k) + 'px system-ui,sans-serif';
+    cx.fillText('Клавиши ' + KEYSETS[settings.keys].labels.join(' ') + ' + колёсико · длинные ноты нужно удерживать', W / 2, H * 0.42 + 46 * k);
   }
 }
 
 /* ---------- Главный цикл ---------- */
 function loop(now){
   if (state !== 'play') return;
-  const dt = Math.min(0.05, (now - lastFrame) / 1000); lastFrame = now;
+  const raw = (now - lastFrame) / 1000, dt = Math.min(0.05, raw); lastFrame = now;
+  // «Авто»: если кадры стабильно дольше ~30 мс — снижаем разрешение канваса
+  if (settings.gfx === 'auto' && state === 'play'){
+    if (raw > 0.030) slowFrames++; else if (slowFrames > 0) slowFrames -= 0.5;
+    if (slowFrames > 40 && quality > 0.55){ quality = Math.max(0.55, quality * 0.8); slowFrames = 0; resize(); }
+  }
   syncClock();
   calcTrack();
   const cur = songTime();
-  updateMisses(cur);
+  updateMisses(cur); updateHolds(cur);
   for (let i = 0; i < 3; i++) fx.laneGlow[i] = Math.max(0, fx.laneGlow[i] - dt * 5);
   fx.wheelGlow.up = Math.max(0, fx.wheelGlow.up - dt * 5); fx.wheelGlow.down = Math.max(0, fx.wheelGlow.down - dt * 5);
   const pulse = beatPulse(cur);
-  drawBackground(cur, pulse);
+  cx.drawImage(cache.bg, 0, 0, W, H);
+  cx.globalAlpha = Math.min(0.5, 0.14 + envAt(G.song, Math.max(cur, 0)) * 0.22 + pulse * 0.1);
+  cx.drawImage(cache.glow, 0, cache.glowY, W, H - cache.glowY); cx.globalAlpha = 1;
+  cx.drawImage(cache.track, cache.trackX, 0, cache.track.width / DPR, cache.track.height / DPR);
   cx.save();
   cx.translate(TR.cx, TR.yHit); cx.rotate(ROLL); cx.translate(-TR.cx, -TR.yHit);
   drawTrack(cur, pulse);
@@ -917,6 +1112,7 @@ function loop(now){
   drawEffects(dt);
   cx.restore();
   drawHUD(cur);
+  /*PERF*/
   if (cur >= G.finishAt){ finish(); return; }
   raf = requestAnimationFrame(loop);
 }
@@ -925,10 +1121,11 @@ function loop(now){
 function rankFor(acc){ return acc >= 95 ? 'S' : acc >= 90 ? 'A' : acc >= 80 ? 'B' : acc >= 70 ? 'C' : 'D'; }
 function finish(){
   state = 'results'; stopSource();
+  G.active.slice().forEach(n => endHold(n, 'MISS'));
   G.notes.forEach(n => { if (!n.done) missNote(n); });
   const acc = G.wsum / G.N * 100, score = Math.round(G.pts), rank = rankFor(acc);
-  const prev = load(bestKey(), null);
-  const record = !prev || score > prev.score;
+  const prevBest = load(bestKey(), null);
+  const record = !prevBest || score > prevBest.score;
   if (record) save(bestKey(), { score, acc, rank });
   const c = G.counts, avg = G.errs.length ? G.errs.reduce((a, b) => a + b, 0) / G.errs.length * 1000 : 0;
   $('rTitle').textContent = G.song.title;
