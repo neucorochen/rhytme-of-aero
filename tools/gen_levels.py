@@ -38,10 +38,10 @@ DIFFS = {
                    whold_min=9.9, whold_max=0, whold_gap=99),
     "normal": dict(label="Обычный",  q_key=0.55, gap_key=0.95, q_wheel=0.75, gap_wheel=2.0, wheel_overlap=False, stars=2,
                    hold_min=0.55, hold_max=2.0, hold_gap=3.0, block_others=False,
-                   whold_min=0.70, whold_max=1.5, whold_gap=6.0),
+                   whold_min=9.9, whold_max=0, whold_gap=99),
     "hard":   dict(label="Сложный",  q_key=0.35, gap_key=0.48, q_wheel=0.60, gap_wheel=1.0, wheel_overlap=True,  stars=3,
                    hold_min=0.40, hold_max=2.2, hold_gap=1.6, block_others=False,
-                   whold_min=0.50, whold_max=1.8, whold_gap=3.0),
+                   whold_min=9.9, whold_max=0, whold_gap=99),
 }
 PREVIEW_LEN = 24.0
 SR, HOP, NFFT = 22050, 256, 1024
@@ -185,6 +185,8 @@ def pick_preview(a):
 def cut_preview(song, start):
     out = os.path.join(ROOT, "audio", "preview", song["id"] + ".mp3")
     os.makedirs(os.path.dirname(out), exist_ok=True)
+    if os.path.exists(out) and not os.environ.get("REGEN_PREVIEW"):
+        return "audio/preview/" + song["id"] + ".mp3"
     fade = f"afade=t=in:st=0:d=0.5,afade=t=out:st={PREVIEW_LEN - 1.6}:d=1.6"
     try:
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{PREVIEW_LEN}",
